@@ -1,0 +1,9 @@
+node_modules/@img/**
+node_modules/.bin/**
+node_modules/.cache/**
+.next/**
+out/**
+dist/**
+*.log
+*.tsbuildinfo
+

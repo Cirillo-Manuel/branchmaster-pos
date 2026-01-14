@@ -1,0 +1,1318 @@
+================================================================================
+BRANCHMASTER POS - SIGNUP, COMPANY CREATION & AUTHENTICATION CODE REFERENCE
+================================================================================
+Generated: Complete reference of all code related to signup, company creation,
+and authentication processes.
+
+================================================================================
+1. FIREBASE AUTHENTICATION MODULE (lib/firebase/auth.ts)
+================================================================================
+
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  updateProfile,
+  sendEmailVerification as firebaseSendEmailVerification,
+  sendPasswordResetEmail,
+  onAuthStateChanged,
+  User as FirebaseUser,
+} from 'firebase/auth';
+import { doc, getDoc, setDoc, Timestamp } from 'firebase/firestore';
+import { auth, db } from './config';
+import { User, UserRole, PaymentMethod } from '@/types';
+import { generateVerificationEmailHTML, generateVerificationEmailText } from '@/lib/utils/email-templates';
+
+export interface AuthUser extends FirebaseUser {
+  customClaims?: {
+    companyId?: string;
+    branchId?: string;
+    role?: UserRole;
+  };
+}
+
+export interface SignUpData {
+  email: string;
+  password: string;
+  displayName: string;
+  companyName: string;
+  mainBranchName: string;
+  companyPhone: string;
+  companyAddress: string;
+  companyCity: string;
+  companyCountry?: string;
+  companyTaxId?: string;
+}
+
+// ---------------- SIGN IN ----------------
+export const signIn = async (email: string, password: string) => {
+  const userCredential = await signInWithEmailAndPassword(auth, email, password);
+  const user = userCredential.user;
+  // getUserProfile will be called by auth store, no need to call here
+  return user;
+};
+
+// ---------------- SIGN UP ----------------
+export const signUp = async (data: SignUpData) => {
+  const {
+    email,
+    password,
+    displayName,
+    companyName,
+    mainBranchName,
+    companyPhone,
+    companyAddress,
+    companyCity,
+    companyCountry,
+    companyTaxId,
+  } = data;
+
+  // ✅ PHASE 3: AUTHORITATIVE AUTH FLOW - FIREBASE AUTH IS SOURCE OF TRUTH
+  // NO FIRESTORE CHECKS - Firebase Auth decides if email exists
+  let userCredential;
+  try {
+    userCredential = await createUserWithEmailAndPassword(auth, email, password);
+    console.log('[signUp] ✅ Firebase Auth user created:', userCredential.user.uid);
+  } catch (error: any) {
+    // Only handle Firebase Auth errors - NO Firestore-based errors
+    console.error('[signUp] ❌ Firebase Auth error:', error.code, error.message);
+    // Re-throw - error handler will map to user-friendly message
+    throw error;
+  }
+  
+  try {
+    await updateProfile(userCredential.user, { displayName });
+    await userCredential.user.reload();
+    // Force token refresh to ensure Firestore recognizes authenticated user
+    await userCredential.user.getIdToken(true);
+    console.log('[signUp] ✅ User profile updated in Auth and token refreshed');
+  } catch (profileError: any) {
+    console.warn('[signUp] ⚠️ Failed to update profile in Auth (non-critical):', profileError);
+    // Continue even if profile update fails - user is still created
+  }
+
+  try {
+    // ✅ SIMPLIFIED: Use consolidated company setup service
+    // This handles all company creation operations atomically
+    console.log('[signUp] Starting simplified company setup for user:', userCredential.user.uid);
+    
+    // Ensure auth token is fresh for Firestore rules
+    try {
+      await userCredential.user.getIdToken(true);
+      console.log('[signUp] ✅ Auth token refreshed');
+    } catch (tokenError: any) {
+      console.warn('[signUp] ⚠️ Token refresh warning (non-critical):', tokenError);
+    }
+
+    // Create complete company setup in one operation
+    const { createCompleteCompanySetup } = await import('@/lib/services/company-setup');
+    
+    const setupResult = await createCompleteCompanySetup({
+      companyName: companyName.trim(),
+      email: email.trim(),
+      phone: companyPhone.trim(),
+      address: companyAddress.trim(),
+      city: companyCity.trim(),
+      country: companyCountry || 'Kenya',
+      taxId: companyTaxId || '',
+      mainBranchName: mainBranchName.trim() || 'Main Branch',
+      displayName: displayName.trim(),
+      userId: userCredential.user.uid,
+    });
+
+    if (!setupResult.success || !setupResult.companyId) {
+      // Setup failed - preserve error details
+      const signupError: any = new Error(setupResult.error || 'Failed to create company setup');
+      signupError.code = 'company-setup-failed';
+      signupError.operation = 'company_setup';
+      throw signupError;
+    }
+
+    console.log('[signUp] ✅ Company setup completed successfully:', {
+      companyId: setupResult.companyId,
+      branchId: setupResult.branchId,
+      memberId: setupResult.memberId,
+    });
+  } catch (error: any) {
+    // ✅ ERROR HANDLING - Preserve auth user for retry
+    console.error('[signUp] ❌ Failed during company setup:', error);
+    console.error('[signUp] Error details:', {
+      message: error.message,
+      code: error.code,
+      operation: error.operation,
+      stack: error.stack?.substring(0, 500),
+    });
+    
+    // Create minimal user profile so user can sign in and retry
+    try {
+      const userRef = doc(db, 'users', userCredential.user.uid);
+      await setDoc(userRef, {
+        email: (userCredential.user.email || email).trim().toLowerCase(),
+        displayName: displayName.trim(),
+        isActive: true,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      }, { merge: true });
+      console.log('[signUp] ✅ Minimal user profile created (user can retry signup)');
+    } catch (fallbackError: any) {
+      console.error('[signUp] ⚠️ Failed to create fallback profile:', fallbackError);
+      // Non-critical - user can still sign in
+    }
+    
+    // Preserve error for proper error message mapping
+    const signupError: any = error.originalError || error;
+    signupError.code = signupError.code || error.code || 'unknown';
+    signupError.authUserCreated = true; // Mark that Auth user exists - user can sign in
+    
+    throw signupError;
+  }
+
+  // Send email verification (non-blocking - don't fail signup if email fails)
+  try {
+    console.log('[signUp] Attempting to send email verification to:', userCredential.user.email);
+    const emailResult = await sendEmailVerification(userCredential.user);
+    if (!emailResult.success) {
+      console.warn('[signUp] Email verification could not be sent:', emailResult.error);
+      console.warn('[signUp] User can verify email later from their profile');
+      // Signup still succeeds - user can verify email later
+    } else {
+      console.log('[signUp] Email verification sent successfully:', {
+        success: emailResult.success,
+        fallback: emailResult.fallback || false,
+      });
+    }
+  } catch (emailError: any) {
+    console.error('[signUp] Error sending email verification (non-blocking):', emailError);
+    console.error('[signUp] Error details:', {
+      message: emailError.message,
+      code: emailError.code,
+      stack: emailError.stack,
+    });
+    // Signup still succeeds - user can verify email later
+  }
+
+  return userCredential.user;
+};
+
+// ---------------- SEND EMAIL VERIFICATION ----------------
+export const sendEmailVerification = async (user: FirebaseUser) => {
+  if (!user.email || !user.uid) throw new Error('User email or UID is missing');
+
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(32)))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+
+  const now = Timestamp.now();
+  const expiresAt = new Timestamp(now.seconds + 24 * 60 * 60, now.nanoseconds);
+
+  // Create email verification document (non-blocking - if it fails, we can still send email)
+  try {
+    await setDoc(doc(db, 'emailVerifications', token), {
+      userId: user.uid,
+      email: user.email.toLowerCase(),
+      token,
+      createdAt: now,
+      expiresAt,
+      verified: false,
+    });
+    console.log('[sendEmailVerification] Email verification document created successfully');
+  } catch (firestoreError: any) {
+    console.warn('[sendEmailVerification] Failed to create email verification document (non-blocking):', firestoreError);
+    console.warn('[sendEmailVerification] Email will still be sent, but verification tracking may not work');
+    // Continue - email can still be sent even if Firestore document creation fails
+  }
+
+  const baseUrl =
+    typeof window !== 'undefined'
+      ? window.location.origin
+      : process.env.NEXT_PUBLIC_APP_URL || `http://localhost:3000`;
+
+  const verificationLink = `${baseUrl}/verify-email?token=${token}`;
+  const html = generateVerificationEmailHTML({ recipientName: user.displayName || undefined, verificationLink, expiresIn: '24 hours' });
+  const text = generateVerificationEmailText({ recipientName: user.displayName || undefined, verificationLink, expiresIn: '24 hours' });
+
+  const toEmail = user.email?.trim();
+  const emailSubject = 'Verify Your Email Address - BranchMaster POS';
+
+  if (!toEmail || !emailSubject || !html) {
+    console.warn('Missing required email fields, falling back to Firebase');
+    try {
+      await firebaseSendEmailVerification(user);
+      return { success: true, fallback: true };
+    } catch (firebaseError: any) {
+      if (firebaseError.code === 'auth/too-many-requests') {
+        throw new Error('Too many email verification requests. Please wait a few minutes before trying again.');
+      }
+      throw firebaseError;
+    }
+  }
+
+  try {
+    const response = await fetch(`${baseUrl}/api/send-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ 
+        to: toEmail, 
+        subject: emailSubject, 
+        html, 
+        text, 
+        tags: ['verification', 'transactional'] 
+      }),
+    });
+
+    if (!response.ok) {
+      let errorMessage = 'Failed to send verification email';
+      let isConfigurationError = false;
+      
+      try {
+        const errorData = await response.json();
+        errorMessage = errorData.error || errorMessage;
+        
+        // Check if it's a configuration error (missing API key or service not configured)
+        if (errorMessage.includes('RESEND_API_KEY') || 
+            errorMessage.includes('not configured') ||
+            errorMessage.includes('EMAIL_SERVICE')) {
+          isConfigurationError = true;
+          console.warn('[sendEmailVerification] Email service not configured, falling back to Firebase...');
+        }
+        
+        console.error('[sendEmailVerification] Email API failed:', {
+          status: response.status,
+          statusText: response.statusText,
+          error: errorData,
+          isConfigurationError,
+        });
+      } catch (e) {
+        console.error('[sendEmailVerification] Email API failed (could not parse error):', {
+          status: response.status,
+          statusText: response.statusText,
+          to: toEmail,
+        });
+      }
+      
+      // Always fallback to Firebase for any API error
+      console.log('[sendEmailVerification] Falling back to Firebase email verification...');
+      try {
+        await firebaseSendEmailVerification(user);
+        console.log('[sendEmailVerification] ✅ Firebase email verification sent successfully');
+        // Return success with fallback flag - email was sent via Firebase
+        return { success: true, fallback: true };
+      } catch (firebaseError: any) {
+        console.error('[sendEmailVerification] ❌ Firebase email verification also failed:', firebaseError);
+        if (firebaseError.code === 'auth/too-many-requests') {
+          return { success: false, fallback: false, error: 'Too many email verification requests. Please wait a few minutes before trying again.' };
+        }
+        // Don't throw - email sending failure shouldn't block signup
+        return { success: false, fallback: false, error: 'Email verification could not be sent. You can request a new verification email from the login page.' };
+      }
+    }
+
+    const result = await response.json();
+    console.log('[sendEmailVerification] Email verification sent successfully via Resend:', {
+      messageId: result.messageId,
+      to: toEmail,
+    });
+    return { success: true, messageId: result.messageId || null };
+  } catch (error: any) {
+    // Network error, fetch exception, or other error
+    console.error('[sendEmailVerification] Exception while calling email API:', error.message);
+    console.error('[sendEmailVerification] Error details:', {
+      name: error.name,
+      message: error.message,
+      code: error.code,
+    });
+    
+    // Always try Firebase fallback for any exception
+    console.log('[sendEmailVerification] Attempting Firebase email verification fallback...');
+    try {
+      await firebaseSendEmailVerification(user);
+      console.log('[sendEmailVerification] ✅ Firebase email verification sent successfully (fallback)');
+      return { success: true, fallback: true };
+    } catch (firebaseError: any) {
+      console.error('[sendEmailVerification] ❌ Firebase email verification also failed:', firebaseError);
+      if (firebaseError.code === 'auth/too-many-requests') {
+        return { success: false, fallback: false, error: 'Too many email verification requests. Please wait a few minutes before trying again.' };
+      }
+      // Don't throw - email sending failure shouldn't block signup
+      return { success: false, fallback: false, error: 'Email verification could not be sent. You can request a new verification email from the login page.' };
+    }
+    
+    // For other errors, don't throw - allow signup to complete
+    return { success: false, fallback: false, error: error.message || 'Email verification could not be sent. You can request a new verification email from the login page.' };
+  }
+};
+
+// ---------------- RESEND VERIFICATION ----------------
+export const resendEmailVerification = async () => {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    const error: any = new Error('No user is currently signed in');
+    error.code = 'auth/no-current-user';
+    throw error;
+  }
+  if (currentUser.emailVerified) {
+    const error: any = new Error('Email is already verified');
+    error.code = 'auth/email-already-verified';
+    throw error;
+  }
+  
+  const result = await sendEmailVerification(currentUser);
+  
+  if (!result.success) {
+    // If Firebase fallback was used and succeeded, result.success should be true
+    // If it's false, either both failed or there was an issue
+    const error: any = new Error(result.error || 'Failed to send verification email');
+    error.code = 'auth/verification-email-failed';
+    if ('details' in result && result.details) {
+      error.details = result.details;
+    }
+    throw error;
+  }
+  
+  // Success - even if fallback was used, email was sent
+  return result;
+};
+
+// ---------------- SIGN OUT ----------------
+export const signOut = async () => await firebaseSignOut(auth);
+
+// ---------------- RESET PASSWORD ----------------
+export const resetPassword = async (email: string) => await sendPasswordResetEmail(auth, email);
+
+// ---------------- GET USER PROFILE ----------------
+export const getUserProfile = async (uid: string, user?: FirebaseUser): Promise<User | null> => {
+  try {
+    console.log('[getUserProfile] Fetching profile for uid:', uid);
+    
+    // Get user identity from users collection
+    const docSnap = await getDoc(doc(db, 'users', uid));
+    
+    // ✅ PHASE 4: SELF-HEALING - Auto-repair missing Firestore docs
+    if (!docSnap.exists()) {
+      console.log('[getUserProfile] ⚠️ User document not found - AUTO-REPAIRING');
+      if (user) {
+        // User exists in Auth but not Firestore - create profile automatically
+        const repairedProfile = await createUserProfile(user);
+        console.log('[getUserProfile] ✅ Profile auto-repaired for uid:', uid);
+        return repairedProfile;
+      }
+      console.warn('[getUserProfile] Cannot auto-repair - no FirebaseUser object provided');
+      return null;
+    }
+
+    const userData = docSnap.data();
+    console.log('[getUserProfile] User document found:', { 
+      hasCompanyId: !!userData.companyId, 
+      email: userData.email 
+    });
+    
+    // Check if user has companyId (backward compatibility - users collection may have it)
+    if (userData.companyId) {
+      console.log('[getUserProfile] Found companyId in user document:', userData.companyId);
+      return { id: docSnap.id, ...userData } as User;
+    }
+
+    // New system: Get company membership from companyMembers collection
+    console.log('[getUserProfile] No companyId in user document, checking companyMembers...');
+    const { getCompanyMemberByUserId } = await import('@/lib/services/company-members');
+    const membership = await getCompanyMemberByUserId(uid);
+    
+    if (membership) {
+      console.log('[getUserProfile] Found membership:', { 
+        companyId: membership.companyId, 
+        role: membership.role 
+      });
+      // Return user profile with companyId from membership
+      const profile: any = {
+        id: docSnap.id,
+        ...userData,
+        companyId: membership.companyId,
+        role: mapCompanyMemberRoleToUserRole(membership.role),
+      };
+      
+      // Only include branchId if it exists (Firestore doesn't allow undefined)
+      if (membership.branchId) {
+        profile.branchId = membership.branchId;
+      }
+      
+      return profile as User;
+    }
+
+    console.log('[getUserProfile] No membership found - user has no company');
+    // No membership found - return user without companyId
+    // This will trigger "Your account is not linked to a company" error
+    return { id: docSnap.id, ...userData } as User;
+  } catch (error: any) {
+    console.error('[getUserProfile] Error fetching user profile:', error.message);
+    if (user) return await createUserProfile(user);
+    return null;
+  }
+};
+
+// Helper to map CompanyMemberRole to UserRole (for backward compatibility)
+function mapCompanyMemberRoleToUserRole(role: string): UserRole {
+  const roleMap: Record<string, UserRole> = {
+    'OWNER': UserRole.COMPANY_ADMIN,
+    'ADMIN': UserRole.COMPANY_ADMIN,
+    'MANAGER': UserRole.BRANCH_MANAGER,
+    'CASHIER': UserRole.CASHIER,
+    'VIEWER': UserRole.CASHIER, // VIEWER doesn't exist in old UserRole, map to CASHIER
+  };
+  return roleMap[role] || UserRole.CASHIER;
+}
+
+export const getCurrentUser = (): Promise<FirebaseUser | null> =>
+  new Promise(resolve => {
+    const unsubscribe = onAuthStateChanged(auth, user => {
+      unsubscribe();
+      resolve(user);
+    });
+  });
+
+export const onAuthChange = (callback: (user: FirebaseUser | null) => void) =>
+  onAuthStateChanged(auth, callback);
+
+
+================================================================================
+2. COMPANY SETUP SERVICE (lib/services/company-setup.ts)
+================================================================================
+
+/**
+ * Simplified Company Setup Service
+ * Handles complete company creation with all related entities in a streamlined, error-resistant way
+ */
+
+import {
+  collection,
+  doc,
+  setDoc,
+  Timestamp,
+  writeBatch,
+  getDoc,
+} from 'firebase/firestore';
+import { db, auth } from '@/lib/firebase/config';
+import { 
+  Company, 
+  SubscriptionPlan, 
+  SubscriptionStatus, 
+  PricingType, 
+  Branch, 
+  PaymentMethod,
+  UserRole 
+} from '@/types';
+import { CompanyMemberRole, MembershipStatus, getRolePermissions } from '@/types/membership';
+
+export interface CompanySetupData {
+  companyName: string;
+  email: string;
+  phone: string;
+  address: string;
+  city: string;
+  country?: string;
+  taxId?: string;
+  mainBranchName: string;
+  displayName: string;
+  userId: string;
+}
+
+export interface CompanySetupResult {
+  companyId: string;
+  branchId: string;
+  memberId: string;
+  success: boolean;
+  error?: string;
+}
+
+/**
+ * Create complete company setup in minimal operations
+ * This function creates:
+ * 1. User profile (if doesn't exist)
+ * 2. Company
+ * 3. Company membership
+ * 4. Main branch
+ * 5. Updated user profile with companyId and branchId
+ * 
+ * Uses batch writes where possible for atomicity
+ */
+export async function createCompleteCompanySetup(
+  data: CompanySetupData
+): Promise<CompanySetupResult> {
+  const {
+    companyName,
+    email,
+    phone,
+    address,
+    city,
+    country = 'Kenya',
+    taxId = '',
+    mainBranchName,
+    displayName,
+    userId,
+  } = data;
+
+  console.log('[createCompleteCompanySetup] Starting company setup for user:', userId);
+
+  // Validate required fields
+  if (!companyName?.trim()) {
+    throw new Error('Company name is required');
+  }
+  if (!email?.trim()) {
+    throw new Error('Email is required');
+  }
+  if (!userId?.trim()) {
+    throw new Error('User ID is required');
+  }
+
+  // Verify authentication
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== userId) {
+    const error: any = new Error('User not authenticated or UID mismatch');
+    error.code = 'auth/user-not-authenticated';
+    throw error;
+  }
+
+  const now = Timestamp.now();
+  const oneYearLater = Timestamp.fromDate(new Date(now.toDate().setFullYear(now.toDate().getFullYear() + 1)));
+
+  try {
+    // Prepare all documents upfront
+    const companyId = doc(collection(db, 'companies')).id;
+    const branchId = doc(collection(db, 'branches')).id;
+    const memberId = `${userId}_${companyId}`;
+
+    console.log('[createCompleteCompanySetup] Generated IDs:', { companyId, branchId, memberId });
+
+    // 1. Create company document
+    const company: Omit<Company, 'id'> = {
+      name: companyName.trim(),
+      email: email.trim().toLowerCase(),
+      phone: phone.trim(),
+      address: address.trim(),
+      city: city.trim(),
+      country: country.trim(),
+      taxId: taxId.trim(),
+      createdBy: userId,
+      subscription: {
+        plan: SubscriptionPlan.FREE,
+        status: SubscriptionStatus.ACTIVE,
+        currentPeriodStart: now,
+        currentPeriodEnd: oneYearLater,
+        cancelAtPeriodEnd: false,
+        features: {
+          maxBranches: 1,
+          maxUsers: 1,
+          advancedReports: false,
+          apiAccess: false,
+          etimsIntegration: false,
+          multiLocation: false,
+          smsNotifications: false,
+          smsCredits: 0,
+        },
+        billing: {
+          mrr: 0,
+          currency: 'KES',
+          paymentMethod: 'card' as const,
+          nextBillingDate: oneYearLater,
+        },
+      },
+      settings: {
+        currency: 'KES',
+        timezone: 'Africa/Nairobi',
+        dateFormat: 'dd/MM/yyyy',
+        fiscalYearStart: '01/01',
+        defaultTaxRate: 0.16,
+        pricingType: PricingType.TAX_INCLUSIVE,
+        lowStockThreshold: 10,
+        enableLoyalty: false,
+        enableCredit: false,
+        creditLimit: 0,
+        posQuickAddItems: false,
+        etimsEnabled: false,
+        mainBranchName: mainBranchName.trim() || 'Main Branch',
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // 2. Create branch document
+    const branch: Omit<Branch, 'id'> = {
+      companyId,
+      name: (mainBranchName.trim() || 'Main Branch'),
+      code: 'MAIN',
+      address: address.trim(),
+      city: city.trim(),
+      phone: phone.trim(),
+      email: email.trim().toLowerCase(),
+      isActive: true,
+      settings: {
+        enableReceiptPrinting: false,
+        enableSMSNotifications: false,
+        enableEmailReceipts: false,
+        defaultPaymentMethod: PaymentMethod.CASH,
+        enablePaybill: false,
+        allowNegativeStock: false,
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // 3. Create company membership
+    const membership = {
+      userId,
+      companyId,
+      role: CompanyMemberRole.OWNER,
+      branchId, // Assign branch immediately
+      permissions: getRolePermissions(CompanyMemberRole.OWNER),
+      status: MembershipStatus.ACTIVE,
+      invitedBy: userId,
+      invitedAt: now,
+      joinedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // 4. Check if user profile exists, if not create/update it
+    const userRef = doc(db, 'users', userId);
+    const userDoc = await getDoc(userRef);
+    
+    const userProfile = {
+      email: email.trim().toLowerCase(),
+      displayName: displayName.trim(),
+      companyId,
+      branchId,
+      role: UserRole.COMPANY_ADMIN,
+      isActive: true,
+      permissions: [],
+      updatedAt: now,
+      ...(userDoc.exists() ? {} : { createdAt: now }), // Only add createdAt if document doesn't exist
+    };
+
+    console.log('[createCompleteCompanySetup] Prepared all documents, starting batch write...');
+
+    // Use batch write for atomic operations
+    // Note: We can't use batch for company creation because it requires checking if company exists in rules
+    // So we'll write company first, then batch the rest
+    
+    // Step 1: Create company (must be separate due to Firestore rules that check company existence)
+    const companyRef = doc(db, 'companies', companyId);
+    await setDoc(companyRef, company);
+    console.log('[createCompleteCompanySetup] ✅ Company created');
+
+    // Step 2: Batch write user profile, branch, and membership together
+    const batch = writeBatch(db);
+    
+    // Update/create user profile with company info
+    batch.set(userRef, userProfile, { merge: true });
+    
+    // Create branch
+    const branchRef = doc(db, 'branches', branchId);
+    batch.set(branchRef, branch);
+    
+    // Create company membership
+    const memberRef = doc(db, 'companyMembers', memberId);
+    batch.set(memberRef, membership);
+    
+    // Commit batch
+    await batch.commit();
+    console.log('[createCompleteCompanySetup] ✅ Batch write completed (user, branch, membership)');
+
+    console.log('[createCompleteCompanySetup] ✅ Complete company setup successful:', {
+      companyId,
+      branchId,
+      memberId,
+    });
+
+    return {
+      companyId,
+      branchId,
+      memberId,
+      success: true,
+    };
+  } catch (error: any) {
+    console.error('[createCompleteCompanySetup] ❌ Error during company setup:', error);
+    console.error('[createCompleteCompanySetup] Error details:', {
+      code: error.code,
+      message: error.message,
+      stack: error.stack?.substring(0, 500),
+    });
+
+    // Return error details for proper handling
+    return {
+      companyId: '',
+      branchId: '',
+      memberId: '',
+      success: false,
+      error: error.message || 'Failed to create company setup',
+    };
+  }
+}
+
+/**
+ * Verify company setup was completed successfully
+ * Useful for cleanup or verification after errors
+ */
+export async function verifyCompanySetup(userId: string): Promise<{
+  hasUser: boolean;
+  hasCompany: boolean;
+  hasBranch: boolean;
+  hasMembership: boolean;
+  companyId?: string;
+  branchId?: string;
+}> {
+  try {
+    const userRef = doc(db, 'users', userId);
+    const userDoc = await getDoc(userRef);
+    
+    const hasUser = userDoc.exists();
+    const userData = userDoc.data();
+    const companyId = userData?.companyId;
+    const branchId = userData?.branchId;
+
+    let hasCompany = false;
+    let hasBranch = false;
+    let hasMembership = false;
+
+    if (companyId) {
+      const companyRef = doc(db, 'companies', companyId);
+      const companyDoc = await getDoc(companyRef);
+      hasCompany = companyDoc.exists();
+
+      const memberRef = doc(db, 'companyMembers', `${userId}_${companyId}`);
+      const memberDoc = await getDoc(memberRef);
+      hasMembership = memberDoc.exists();
+
+      if (branchId) {
+        const branchRef = doc(db, 'branches', branchId);
+        const branchDoc = await getDoc(branchRef);
+        hasBranch = branchDoc.exists();
+      }
+    }
+
+    return {
+      hasUser,
+      hasCompany,
+      hasBranch,
+      hasMembership,
+      companyId: companyId || undefined,
+      branchId: branchId || undefined,
+    };
+  } catch (error) {
+    console.error('[verifyCompanySetup] Error verifying setup:', error);
+    return {
+      hasUser: false,
+      hasCompany: false,
+      hasBranch: false,
+      hasMembership: false,
+    };
+  }
+}
+
+
+================================================================================
+3. FIREBASE CONFIGURATION (lib/firebase/config.ts)
+================================================================================
+
+import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
+import { getAuth, Auth, connectAuthEmulator } from 'firebase/auth';
+import { getFirestore, initializeFirestore, Firestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator } from 'firebase/firestore';
+import { getStorage, FirebaseStorage } from 'firebase/storage';
+import { getAnalytics, Analytics, isSupported } from 'firebase/analytics';
+
+// Your web app's Firebase configuration
+const firebaseConfig = {
+  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
+  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
+  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
+  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
+  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
+  measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID,
+};
+
+// Initialize Firebase
+let app: FirebaseApp;
+if (getApps().length === 0) {
+  app = initializeApp(firebaseConfig);
+} else {
+  app = getApps()[0];
+}
+
+// Initialize services
+export const auth: Auth = getAuth(app);
+
+// Initialize Firestore with persistent cache (only in browser environment)
+let db: Firestore;
+if (typeof window !== 'undefined') {
+  try {
+    // Use initializeFirestore with persistent cache settings
+    // This will only initialize if not already initialized
+    db = initializeFirestore(app, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    });
+  } catch (error: any) {
+    // If already initialized or fails, get existing instance
+    if (error.code === 'failed-precondition') {
+      // Already initialized, get existing instance
+      db = getFirestore(app);
+    } else {
+      // Other error, fallback to default
+      console.warn('Failed to initialize persistent cache, using default:', error);
+      db = getFirestore(app);
+    }
+  }
+} else {
+  db = getFirestore(app);
+}
+
+// Connect to Firebase Emulators when running on localhost
+if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
+  // Only connect if not already connected (prevents duplicate connections)
+  if (!(auth as any)._delegate?._config?.emulator) {
+    connectAuthEmulator(auth, 'http://localhost:9099', { disableWarnings: true });
+    console.log('[Firebase Config] ✅ Connected to Auth Emulator on localhost:9099');
+  }
+  
+  // Firestore emulator connection
+  if (!(db as any)._delegate?._settings?.host?.includes('localhost')) {
+    connectFirestoreEmulator(db, 'localhost', 8081);
+    console.log('[Firebase Config] ✅ Connected to Firestore Emulator on localhost:8081');
+  }
+}
+
+export { db };
+export const storage: FirebaseStorage = getStorage(app);
+
+// Initialize Analytics (only in browser environment)
+export const getAnalyticsInstance = async (): Promise<Analytics | null> => {
+  if (typeof window === 'undefined') return null;
+  
+  try {
+    const supported = await isSupported();
+    if (supported) {
+      return getAnalytics(app);
+    }
+    return null;
+  } catch (error) {
+    console.error('Firebase Analytics initialization error:', error);
+    return null;
+  }
+};
+
+export default app;
+
+
+================================================================================
+4. ERROR HANDLING (lib/utils/auth-errors.ts)
+================================================================================
+
+/**
+ * Converts Firebase Auth error codes to user-friendly messages
+ */
+export function getAuthErrorMessage(error: any): string {
+  // If it's already a user-friendly message, return it
+  if (error && typeof error === 'string' && !error.includes('auth/')) {
+    return error;
+  }
+
+  // Extract error code and message - check multiple locations
+  const errorCode = error?.code || error?.originalError?.code || '';
+  const errorMessage = error?.message || error?.originalMessage || error?.originalError?.message || '';
+  
+  // Log for debugging
+  if (process.env.NODE_ENV === 'development') {
+    console.log('[getAuthErrorMessage] Processing error:', {
+      error,
+      code: errorCode,
+      message: errorMessage,
+      hasCode: !!errorCode,
+      hasMessage: !!errorMessage,
+    });
+  }
+
+  // ✅ PHASE 4: ERROR HANDLING - FIREBASE AUTH ERRORS ONLY
+  // Firebase Auth error codes (source of truth)
+  switch (errorCode) {
+    case 'auth/email-already-in-use':
+    case 'auth/email-already-exists':
+      return 'This email address is already registered. Please sign in with your existing account.';
+
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+
+    case 'auth/operation-not-allowed':
+      return 'Email/password accounts are not enabled. Please contact support.';
+
+    case 'auth/weak-password':
+      return 'Password is too weak. Please use a stronger password with at least 8 characters, including uppercase, lowercase, numbers, and special characters.';
+
+    case 'auth/invalid-password':
+      return 'Invalid password. Please check your password and try again.';
+
+    case 'auth/user-disabled':
+      return 'This account has been disabled. Please contact support for assistance.';
+
+    case 'auth/user-not-found':
+      return 'No account found with this email address. Please sign up first.';
+
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+    case 'auth/invalid-verification-code':
+      return 'Incorrect email or password. Please check your credentials and try again.';
+
+    case 'auth/too-many-requests':
+      return 'Too many failed attempts. Please wait a few minutes before trying again.';
+
+    case 'auth/network-request-failed':
+      return 'Network error. Please check your internet connection and try again.';
+
+    case 'auth/quota-exceeded':
+      return 'Service temporarily unavailable. Please try again later.';
+
+    case 'auth/requires-recent-login':
+      return 'For security, please sign in again to complete this action.';
+
+    case 'auth/email-not-verified':
+      return 'Please verify your email address before creating a company. Check your inbox for the verification link.';
+
+    case 'auth/user-not-authenticated':
+      return 'You are not authenticated. Please sign in and try again.';
+
+    case 'auth/token-expired':
+      return 'Your authentication token has expired. Please sign out and sign back in, then try again.';
+
+    // Firestore errors (should be rare - rules should allow operations)
+    case 'permission-denied':
+    case 'PERMISSION_DENIED':
+      // During signup, if permission denied but Auth user exists, guide user
+      if (error?.authUserCreated) {
+        return 'Your account was created successfully! However, some setup steps failed due to permissions. Please try signing in now - your account will be completed automatically. If you continue to see this message, contact support.';
+      }
+      // Check if this is a company creation error or profile error
+      if (error?.operation === 'company_creation' || error?.operation === 'company_setup') {
+        return 'Your account was created, but company setup failed due to permissions. Please try signing in to complete setup, or contact support if the issue persists.';
+      }
+      return 'Permission denied. Your account was created. Please try signing in - your profile will be created automatically. If the issue persists, contact support.';
+
+    // Company setup errors
+    case 'company-setup-failed':
+      return 'Your account was created, but company setup could not be completed. Please try signing in - you can complete the setup from there. If the problem persists, contact support.';
+
+    case 'unavailable':
+    case 'UNAVAILABLE':
+    case 'service-unavailable':
+      return 'Firestore service is temporarily unavailable. Please try again in a few moments.';
+
+    case 'deadline-exceeded':
+      return 'Request timed out. Please try again.';
+
+    case 'internal':
+      return 'An internal error occurred. Please try again or contact support if the problem persists.';
+
+    default:
+      // Check if error message contains useful information
+      if (errorMessage) {
+        // Check for Firestore permission errors (case-insensitive)
+        const lowerMessage = errorMessage.toLowerCase();
+        if (lowerMessage.includes('permission') || lowerMessage.includes('insufficient') || errorCode?.toLowerCase().includes('permission')) {
+          return 'Permission denied. Please ensure Firestore security rules are deployed. Error: ' + errorMessage;
+        }
+        
+        // If it's already user-friendly, return it
+        if (!errorMessage.includes('Firebase') && !errorMessage.includes('auth/') && !errorMessage.includes('Firestore')) {
+          return errorMessage;
+        }
+      }
+      
+      // Last resort: include error code if available
+      if (errorCode && errorCode !== 'unknown') {
+        return `Error: ${errorCode}. ${errorMessage || 'Please try again or contact support if the problem persists.'}`;
+      }
+      
+      return `An unexpected error occurred: ${errorMessage || errorCode || 'Unknown error'}. Please try again or contact support if the problem persists.`;
+  }
+}
+
+
+================================================================================
+5. FIRESTORE SECURITY RULES (firestore.rules)
+================================================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /* =========================
+       🔐 COMMON HELPERS
+    ========================= */
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userExists() {
+      return isAuthenticated() && userDoc().exists;
+    }
+
+    function isUserActive() {
+      return userExists() && userDoc().data.isActive == true;
+    }
+
+    function isSuperAdmin() {
+      return userExists() && userDoc().data.role == "super_admin";
+    }
+
+    // Check if user is a member of the company
+    // Document ID format: userId_companyId
+    function matchesCompany(companyId) {
+      return isAuthenticated() && exists(
+        /databases/$(database)/documents/companyMembers/$(request.auth.uid + "_" + companyId)
+      );
+    }
+
+    // Get user's role in the company
+    // Document ID format: userId_companyId
+    function companyRole(companyId) {
+      let memberDoc = get(
+        /databases/$(database)/documents/companyMembers/$(request.auth.uid + "_" + companyId)
+      );
+      return memberDoc != null && memberDoc.data != null ? memberDoc.data.role : null;
+    }
+
+    function isCompanyAdmin(companyId) {
+      return matchesCompany(companyId)
+        && companyRole(companyId) in ["company_admin", "owner"];
+    }
+
+    function isStaff(companyId) {
+      return matchesCompany(companyId);
+    }
+
+    function getUserBranchId(companyId) {
+      return matchesCompany(companyId) 
+        ? get(/databases/$(database)/documents/companyMembers/$(request.auth.uid + "_" + companyId)).data.branchId
+        : null;
+    }
+
+    function canAccessBranch(branchId, companyId) {
+      return isSuperAdmin() 
+        || (isStaff(companyId) && (
+          getUserBranchId(companyId) == null  // Company admin (no branchId)
+          || getUserBranchId(companyId) == branchId  // Branch-specific user
+        ));
+    }
+
+    /* =========================
+       👤 USERS
+    ========================= */
+
+    match /users/{userId} {
+      // ✅ SIGNUP-SAFE: Allow users to read their own profile (even if document doesn't exist yet)
+      // Simplified - no dependency on userExists() during signup
+      allow read: if isAuthenticated() && request.auth.uid == userId;
+
+      // ✅ SIGNUP-SAFE: Allow create if authenticated and uid matches (no role requirement)
+      // This is the critical rule - must allow first write during signup
+      allow create: if isAuthenticated()
+        && request.auth.uid == userId
+        && request.resource.data.email is string
+        && request.resource.data.email != "";
+
+      // Allow update if user owns the document (prevent role escalation)
+      // If role is being updated, it must match existing role (no escalation)
+      // If role is not in request, allow update (merge operations)
+      allow update: if isAuthenticated()
+        && request.auth.uid == userId
+        && (!resource.exists() 
+            || !('role' in request.resource.data)  // No role change
+            || request.resource.data.role == resource.data.role); // Role unchanged
+
+      allow delete: if false;
+    }
+
+    /* =========================
+       🏢 COMPANIES (SIGNUP SAFE)
+    ========================= */
+
+    match /companies/{companyId} {
+
+      allow read: if isAuthenticated()
+        && (
+          isSuperAdmin()
+          || resource.data.createdBy == request.auth.uid
+          || matchesCompany(companyId)
+        );
+
+      // ✅ SIGNUP-SAFE: No dependency on /users doc - only requires authentication
+      allow create: if isAuthenticated()
+        && request.resource.data.name is string
+        && request.resource.data.createdBy == request.auth.uid;
+
+      // Update requires user to exist (for role checks), but create doesn't
+      allow update: if isAuthenticated()
+        && (isUserActive() || resource.data.createdBy == request.auth.uid) // Allow creator to update even if not active yet
+        && (
+          isSuperAdmin()
+          || isCompanyAdmin(companyId)
+          || resource.data.createdBy == request.auth.uid // Creator can update their own company
+        )
+        && request.resource.data.createdBy == resource.data.createdBy;
+
+      allow delete: if false;
+    }
+
+    /* =========================
+       👥 COMPANY MEMBERS
+    ========================= */
+
+    match /companyMembers/{memberId} {
+      // Document ID format: userId_companyId
+      // Example: abc123_xyz789 (where abc123 is userId and xyz789 is companyId)
+
+      allow read: if isAuthenticated()
+        && (
+          resource.data.userId == request.auth.uid
+          || isSuperAdmin()
+          || isCompanyAdmin(resource.data.companyId)
+        );
+
+      allow list: if isAuthenticated()
+        && (isSuperAdmin() || isCompanyAdmin(request.resource.data.companyId));
+
+      // ✅ CRITICAL: Allow authenticated users to create their own membership
+      // MUST match document ID format: userId_companyId
+      // This allows company creation flow where owner creates their own membership
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.companyId is string
+        && request.resource.data.role in ["owner", "company_admin", "manager", "cashier", "stock_clerk", "accountant"]
+        && memberId == request.resource.data.userId + "_" + request.resource.data.companyId;
+
+      // ✅ SIGNUP-SAFE: Allow user to update their own membership even if user doc doesn't exist yet
+      // This allows branchId assignment during signup even if user profile creation failed
+      allow update: if isAuthenticated()
+        && memberId == resource.data.userId + "_" + resource.data.companyId // Ensure ID matches
+        && (
+          isSuperAdmin()
+          || (isUserActive() && isCompanyAdmin(resource.data.companyId))
+          || (resource.data.userId == request.auth.uid) // ✅ User can update their own membership during signup (even without user doc)
+        );
+
+      allow delete: if false;
+    }
+
+    /* =========================
+       🏬 BRANCHES
+    ========================= */
+
+    match /branches/{branchId} {
+
+      // Allow read if user has access (resource must exist for read)
+      allow read: if isAuthenticated()
+        && resource.data != null
+        && (isSuperAdmin() || isStaff(resource.data.companyId));
+
+      // ✅ SIGNUP-SAFE: Allow branch creation during signup
+      // Priority 1: Creator of company can always create first branch (most permissive for signup)
+      // Priority 2: Super admin can create branches
+      // Priority 3: Active company admin can create branches
+      // Note: For signup flow, allow if company exists and user is creator, or if authenticated (company might be created in same transaction)
+      allow create: if isAuthenticated()
+        && request.resource.data.companyId is string
+        && request.resource.data.name is string
+        && request.resource.data.code is string
+        && (
+          // Check if company exists and user is creator (safe to use get() after exists check)
+          (exists(/databases/$(database)/documents/companies/$(request.resource.data.companyId))
+            && get(/databases/$(database)/documents/companies/$(request.resource.data.companyId)).data.createdBy == request.auth.uid)
+          || isSuperAdmin()
+          || (isUserActive() && isCompanyAdmin(request.resource.data.companyId))
+        );
+
+      allow update: if isAuthenticated()
+        && isUserActive()
+        && isCompanyAdmin(resource.data.companyId)
+        && request.resource.data.companyId == resource.data.companyId;
+
+      allow delete: if false;
+    }
+
+    /* =========================
+       ✉️ EMAIL VERIFICATIONS
+    ========================= */
+
+    match /emailVerifications/{token} {
+      // Allow users to read their own email verification documents
+      // Token acts as authentication - only the user who received the email can verify
+      allow read: if true; // Token is secret, acts as authentication
+
+      // Allow authenticated users to create email verification documents for themselves
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.email is string
+        && request.resource.data.token is string
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.verified == false;
+
+      // Allow updating to mark as verified (by token, not by user)
+      // This is handled server-side or via API route
+      allow update: if isAuthenticated()
+        && (resource.data.userId == request.auth.uid || isSuperAdmin());
+
+      allow delete: if false; // Verifications are kept for audit
+    }
+
+    /* =========================
+       💳 SUBSCRIPTIONS
+    ========================= */
+
+    match /subscriptions/{subscriptionId} {
+      // Allow read if user is authenticated and has access to the company
+      // Note: During signup, user won't have company membership yet, so reads may fail
+      // This is OK - reads during signup are not critical
+      allow read: if isAuthenticated()
+        && (
+          isSuperAdmin()
+          || matchesCompany(subscriptionId) // subscriptionId is companyId
+        );
+
+      // ✅ SIGNUP-SAFE: Allow create during signup - no company membership check needed
+      // subscriptionId is the companyId being created
+      allow create: if isAuthenticated()
+        && request.resource.data.plan is string
+        && request.resource.data.status is string;
+
+      // Allow update if user is company admin
+      allow update: if isAuthenticated()
+        && isUserActive()
+        && (
+          isSuperAdmin()
+          || isCompanyAdmin(subscriptionId) // subscriptionId is companyId
+        );
+
+      allow delete: if false;
+    }
+
+  }
+}
+
+
+================================================================================
+END OF CODE REFERENCE
+================================================================================
+
+This document contains all the code related to:
+- User signup process
+- Company creation and setup
+- Authentication flows
+- Email verification
+- Firestore security rules
+- Error handling
+
+All code is simplified and optimized for reliability and error prevention.

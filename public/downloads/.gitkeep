@@ -1,0 +1,6 @@
+# This file ensures the downloads directory is tracked by git
+# Place your desktop app installers here:
+# - BranchMaster-POS-Setup.exe (Windows)
+# - BranchMaster-POS.dmg (macOS)
+# - BranchMaster-POS.AppImage (Linux)
+

@@ -1,0 +1,14 @@
+Desktop application installer for BranchMaster POS
+
+## Installation
+- Windows: Download BranchMaster-POS-Setup.exe and run the installer
+- macOS: Download BranchMaster-POS.dmg and open to install (if available)
+- Linux: Download BranchMaster-POS.AppImage, make it executable, and run (if available)
+
+## System Requirements
+- Windows 10/11, macOS 10.15+, or Linux (Ubuntu 18.04+)
+- Internet connection (app loads from web)
+
+## Changes
+- Initial release
+

@@ -1,0 +1,18 @@
+{
+  "buildCommand": "npm run build",
+  "devCommand": "npm run dev",
+  "installCommand": "npm install --ignore-scripts",
+  "framework": "nextjs",
+  "crons": [
+    {
+      "path": "/api/automation/run",
+      "schedule": "0 8 * * *"
+    }
+  ],
+  "ignoreCommand": "git diff --quiet HEAD^ HEAD .",
+  "functions": {
+    "app/api/**/*.ts": {
+      "maxDuration": 30
+    }
+  }
+}

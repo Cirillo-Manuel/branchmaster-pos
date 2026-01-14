@@ -1,0 +1,21 @@
+# Exclude large files from Vercel deployment
+# These files are not needed for web deployment
+
+# Build artifacts
+.next/cache/
+node_modules/.cache/
+
+# Large documentation files
+*.md
+!README.md
+
+# Scripts (not needed in production)
+scripts/
+*.ps1
+*.sh
+*.bat
+
+# Development files
+.vscode/
+.idea/
+*.log

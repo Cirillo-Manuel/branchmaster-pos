@@ -1,26 +1,51 @@
 {
   "name": "branchmaster-pos",
   "version": "0.1.0",
+  "description": "Complete POS System for Modern Retail - Multi-branch management with inventory, sales, and eTIMS integration",
+  "author": "BranchMaster POS",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "export": "next build",
+    "build:static": "next build && next export",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "deploy:rules": "firebase deploy --only firestore:rules",
+    "firebase:login": "firebase login",
+    "firebase:init": "firebase init firestore"
   },
   "dependencies": {
+    "@clerk/nextjs": "^6.36.7",
+    "@hookform/resolvers": "^5.2.2",
+    "@react-pdf/renderer": "^4.3.1",
+    "@stripe/stripe-js": "^8.6.0",
+    "clsx": "^2.1.1",
+    "date-fns": "^4.1.0",
+    "firebase": "^12.7.0",
+    "firebase-admin": "^13.6.0",
+    "lucide-react": "^0.561.0",
     "next": "16.0.10",
-    "react": "19.2.1",
-    "react-dom": "19.2.1"
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3",
+    "react-hook-form": "^7.68.0",
+    "recharts": "^3.6.0",
+    "stripe": "^20.0.0",
+    "tailwind-merge": "^3.4.0",
+    "xlsx": "^0.18.5",
+    "zod": "^4.2.1",
+    "zustand": "^5.0.9"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/uuid": "^10.0.0",
     "eslint": "^9",
     "eslint-config-next": "16.0.10",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^5",
+    "uuid": "^13.0.0"
   }
 }

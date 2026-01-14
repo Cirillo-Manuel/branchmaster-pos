@@ -3,14 +3,125 @@
 :root {
   --background: #ffffff;
   --foreground: #171717;
+  --touch-target-size: 44px; /* Minimum touch target size for mobile */
+  --safe-area-inset-top: env(safe-area-inset-top, 0px);
+  --safe-area-inset-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-area-inset-left: env(safe-area-inset-left, 0px);
+  --safe-area-inset-right: env(safe-area-inset-right, 0px);
+  
+  /* Desktop Billing App Theme - Professional Desktop-First Design */
+  /* Primary: Blue (was Safaricom Green) */
+  --theme-primary: #2563EB;
+  --theme-primary-dark: #1D4ED8;
+  --theme-primary-light: #DBEAFE;
+  
+  /* Legacy Safaricom colors kept for backward compatibility */
+  --safaricom-green: #00a651;
+  --safaricom-green-dark: #008a43;
+  --safaricom-green-light: #10b981;
+  --safaricom-green-lighter: #d1fae5;
+  
+  /* Secondary: Blue Accents */
+  --safaricom-blue: #2563eb;
+  --safaricom-blue-dark: #1d4ed8;
+  --safaricom-blue-light: #3b82f6;
+  --safaricom-blue-lighter: #dbeafe;
+  
+  /* Theme CSS Variables - Safaricom Theme Default */
+  --theme-background: #ffffff;
+  --theme-surface: #f9fafb;
+  --theme-card: #ffffff;
+  --theme-foreground: #171717;
+  --theme-muted: #f3f4f6;
+  --theme-mutedForeground: #6b7280;
+  
+  /* Primary: Safaricom Green */
+  --theme-primary: var(--safaricom-green);
+  --theme-primary-dark: var(--safaricom-green-dark);
+  --theme-primary-light: var(--safaricom-green-light);
+  --theme-primary-lighter: var(--safaricom-green-lighter);
+  --theme-primaryForeground: #ffffff;
+  
+  /* Secondary: Blue for CTAs, links, active states */
+  --theme-secondary: var(--safaricom-blue);
+  --theme-secondary-dark: var(--safaricom-blue-dark);
+  --theme-secondary-light: var(--safaricom-blue-light);
+  --theme-secondary-lighter: var(--safaricom-blue-lighter);
+  --theme-secondaryForeground: #ffffff;
+  
+  --theme-accent: #f3f4f6;
+  --theme-accentForeground: #171717;
+  
+  /* Status Colors - Desktop Theme */
+  --theme-success: #16A34A;
+  --theme-success-dark: #15803D;
+  --theme-success-lighter: #DCFCE7;
+  --theme-successForeground: #ffffff;
+  
+  --theme-warning: #F59E0B;
+  --theme-warning-dark: #D97706;
+  --theme-warning-lighter: #FEF3C7;
+  --theme-warningForeground: #ffffff;
+  
+  --theme-error: #DC2626;
+  --theme-error-dark: #B91C1C;
+  --theme-error-lighter: #FEE2E2;
+  --theme-errorForeground: #ffffff;
+  
+  /* Desktop Theme Background Colors */
+  --theme-background: #F8FAFC;
+  --theme-surface: #FFFFFF;
+  
+  /* Desktop Theme Text Colors */
+  --theme-text-primary: #0F172A;
+  --theme-text-secondary: #475569;
+  --theme-text-muted: #94A3B8;
+  
+  /* Desktop Theme Border Colors */
+  --theme-border: #E5E7EB;
+  --theme-border-light: #F1F5F9;
+  
+  --theme-info: var(--safaricom-blue);
+  --theme-infoForeground: #ffffff;
+  
+  --theme-border: #e5e7eb;
+  --theme-input: #e5e7eb;
+  --theme-ring: var(--safaricom-green);
+  
+  /* Typography */
+  --font-family: var(--font-inter), -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', Arial, sans-serif;
+  
+  /* Theme spacing scale */
+  --theme-spacing-xs: 0.25rem;  /* 4px */
+  --theme-spacing-sm: 0.5rem;   /* 8px */
+  --theme-spacing-md: 1rem;     /* 16px */
+  --theme-spacing-lg: 1.5rem;   /* 24px */
+  --theme-spacing-xl: 2rem;     /* 32px */
+  --theme-spacing-2xl: 3rem;    /* 48px */
+  --theme-spacing-3xl: 4rem;    /* 64px */
+  
+  /* Theme border radius */
+  --theme-radius-sm: 0.375rem;  /* 6px */
+  --theme-radius-md: 0.5rem;    /* 8px */
+  --theme-radius-lg: 0.75rem;   /* 12px */
+  --theme-radius-xl: 1rem;      /* 16px */
+  --theme-radius-2xl: 1.5rem;   /* 24px */
+  
+  /* Shadows */
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+  --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
 }
 
+/* Tailwind CSS v4 @theme directive - valid syntax, linter warning can be ignored */
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
+/* stylelint-enable at-rule-no-unknown */
 
 @media (prefers-color-scheme: dark) {
   :root {
@@ -19,8 +130,251 @@
   }
 }
 
+html {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  /* Prevent text size adjustment on iOS */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  /* Smooth scrolling */
+  scroll-behavior: smooth;
+}
+
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--theme-background);
+  color: var(--theme-foreground);
+  font-family: var(--font-family);
+  font-size: 16px;
+  line-height: 1.5;
+  overflow-x: hidden;
+  /* Prevent pull-to-refresh on mobile */
+  overscroll-behavior-y: contain;
+  /* Better font rendering */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+#__next {
+  height: 100%;
+  width: 100%;
+}
+
+/* Override Next.js portal default positioning */
+nextjs-portal {
+  position: fixed;
+  width: 0;
+  height: 0;
+  z-index: 9999;
+  pointer-events: none;
+}
+
+/* Ensure portal content is positioned correctly */
+nextjs-portal > * {
+  pointer-events: auto;
+}
+
+/* Mobile-first responsive utilities */
+@media (max-width: 640px) {
+  /* Hide on mobile */
+  .hide-mobile {
+    display: none !important;
+  }
+  
+  /* Show only on mobile */
+  .show-mobile {
+    display: block !important;
+  }
+  
+  /* Full width on mobile */
+  .mobile-full {
+    width: 100% !important;
+  }
+  
+  /* Stack elements on mobile */
+  .mobile-stack {
+    flex-direction: column !important;
+  }
+  
+  /* Smaller padding on mobile */
+  .mobile-padding {
+    padding: 0.75rem !important;
+  }
+  
+  /* Touch-friendly buttons */
+  button, a, input[type="button"], input[type="submit"] {
+    min-height: var(--touch-target-size);
+    min-width: var(--touch-target-size);
+  }
+  
+  /* Prevent zoom on input focus (iOS) */
+  input[type="text"],
+  input[type="email"],
+  input[type="number"],
+  input[type="tel"],
+  input[type="password"],
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* Tablet optimizations */
+@media (min-width: 641px) and (max-width: 1024px) {
+  .hide-tablet {
+    display: none !important;
+  }
+  
+  .show-tablet {
+    display: block !important;
+  }
+}
+
+/* Desktop only */
+@media (min-width: 1025px) {
+  .hide-desktop {
+    display: none !important;
+  }
+  
+  .show-desktop {
+    display: block !important;
+  }
+}
+
+/* Touch-friendly interactions */
+@media (hover: none) and (pointer: coarse) {
+  /* Larger touch targets for touch devices */
+  button, a.button, .btn {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0.75rem 1rem;
+  }
+  
+  /* Remove hover effects on touch devices */
+  *:hover {
+    transition: none;
+  }
+  
+  /* Better tap feedback */
+  button:active, a:active, .clickable:active {
+    opacity: 0.7;
+    transform: scale(0.98);
+  }
+}
+
+/* Safe area support for notched devices */
+.safe-area-top {
+  padding-top: var(--safe-area-inset-top);
+}
+
+.safe-area-bottom {
+  padding-bottom: var(--safe-area-inset-bottom);
+}
+
+.safe-area-left {
+  padding-left: var(--safe-area-inset-left);
+}
+
+.safe-area-right {
+  padding-right: var(--safe-area-inset-right);
+}
+
+/* Mobile-optimized tables */
+@media (max-width: 768px) {
+  .mobile-table-container {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    position: relative;
+  }
+  
+  .mobile-table-container table {
+    min-width: 100%;
+    display: block;
+  }
+  
+  /* Stack table rows on very small screens */
+  @media (max-width: 480px) {
+    .mobile-table-stack {
+      display: block;
+    }
+    
+    .mobile-table-stack thead {
+      display: none;
+    }
+    
+    .mobile-table-stack tbody,
+    .mobile-table-stack tr,
+    .mobile-table-stack td {
+      display: block;
+      width: 100%;
+    }
+    
+    .mobile-table-stack tr {
+      border: 1px solid #e5e7eb;
+      border-radius: 0.5rem;
+      margin-bottom: 1rem;
+      padding: 1rem;
+    }
+    
+    .mobile-table-stack td {
+      border: none;
+      padding: 0.5rem 0;
+      text-align: left !important;
+    }
+    
+    .mobile-table-stack td:before {
+      content: attr(data-label) ": ";
+      font-weight: 600;
+      display: inline-block;
+      min-width: 100px;
+    }
+  }
+}
+
+/* Improved scrolling on mobile */
+.mobile-scroll {
+  -webkit-overflow-scrolling: touch;
+  overflow-y: auto;
+}
+
+/* Prevent text selection on UI elements */
+.no-select {
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  -ms-user-select: none;
+  user-select: none;
+}
+
+/* Better focus states for accessibility */
+*:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
+}
+
+/* Loading states */
+.loading-skeleton {
+  background: linear-gradient(
+    90deg,
+    #f0f0f0 25%,
+    #e0e0e0 50%,
+    #f0f0f0 75%
+  );
+  background-size: 200% 100%;
+  animation: loading 1.5s ease-in-out infinite;
+}
+
+@keyframes loading {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
 }
